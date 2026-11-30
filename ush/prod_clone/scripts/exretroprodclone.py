@@ -41,18 +41,20 @@ Settings (environment):
 """
 
 import datetime
+import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
 import ecflow
 
-COMROOT = os.environ["RETRO_COMROOT"]
-RETRO_START = os.environ["RETRO_START"]
-RETRO_END = os.environ["RETRO_END"]
-STATE_FILE = os.environ["RETRO_STATE"]
+COMROOT = os.getenv("RETRO_COMROOT", "")
+RETRO_START = os.getenv("RETRO_START", "")
+RETRO_END = os.getenv("RETRO_END", "")
+STATE_FILE = os.getenv("RETRO_STATE", "")
 RRFS_SUITE = os.getenv("RRFS_SUITE", "para")
 RRFS_VER = os.getenv("RRFS_VER", "v1.0")
 CHAINS = os.getenv("RETRO_LAYOUT", "families") == "chains"
@@ -159,6 +161,36 @@ def rrfs_family(fam):
     return f"/{RRFS_SUITE}/primary/{fam}/rrfs/{RRFS_VER}"
 
 
+def configure_cycle_logs(ci, cycle, output_root, pdy):
+    """Set flat PBS log paths for one suspended or not-yet-released cycle."""
+    cycle_path = cycle.get_abs_node_path()
+    hour = cycle_path.rsplit("/", 1)[-1][:2]
+    log_root = os.path.join(output_root, pdy + hour)
+    tasks = [node for node in nodes_under(cycle) if isinstance(node, ecflow.Task)]
+    names = [node.get_abs_node_path().rsplit("/", 1)[-1] for node in tasks]
+    names = [name[1:] if name.startswith("j") else name for name in names]
+    if len(names) != len(set(names)):
+        raise RuntimeError(f"Duplicate task names in {cycle_path}; flat log names would collide")
+    os.makedirs(log_root, exist_ok=True)
+    set_variable(ci, cycle_path, "OUTPUTDIR", log_root)
+    cycle_date = shlex.quote(pdy + hour)
+    cmd = ("{ if [ -e '%ECF_JOBOUT%' ] && [ ! -L '%ECF_JOBOUT%' ]; then "
+           "echo 'Refusing to replace existing ecFlow output' >&2; exit 1; fi; "
+           "job_id=$(qsub -h %QSUB_OVERRIDES% '%ECF_JOB%') || exit $?; "
+           "echo \"PBS job ID: $job_id\"; "
+           "job_seq=$(echo \"$job_id\" | cut -d . -f 1); "
+           "case \"$job_seq\" in ''|*[!0-9]*) echo 'Unexpected PBS job ID; job remains held' >&2; exit 1;; esac; "
+           f"log_dir={shlex.quote(log_root)}; cycle_date={cycle_date}; "
+           "task_name='%TASK%'; task_name=${task_name#j}; "
+           "flat_log=\"${log_dir}/${task_name}_${cycle_date}.o${job_seq}\"; "
+           "qalter -o \"$flat_log\" \"$job_id\" && "
+           "ln -sfn -- \"$flat_log\" '%ECF_JOBOUT%' && qrls \"$job_id\" || "
+           "{ echo \"Could not configure or release $job_id; inspect PBS job state\" >&2; exit 1; }; "
+           "} > '%ECF_JOB%.sub' 2>&1")
+    set_variable(ci, cycle_path, "ECF_JOB_CMD", cmd)
+    print(f"job output for {cycle_path}: {log_root}")
+
+
 def release(ci, fam, pdy):
     """Point both suites' family <fam> at <pdy> and requeue them, held suspended.
 
@@ -176,6 +208,18 @@ def release(ci, fam, pdy):
     # on purpose (e.g. the EnKF during a deterministic-only test); remember it and put it back
     ci.sync_local()
     below = list(nodes_under(ci.get_defs().find_abs_node(fam_path)))
+    suite = ci.get_defs().find_abs_node(f"/{RRFS_SUITE}")
+    suite_vars = {v.name(): v.value() for v in suite.variables}
+    if suite_vars.get("MACHINE") == "WCOSS2":
+        output_root = suite_vars.get("OUTPUTDIR")
+        if not output_root or not os.path.isabs(output_root):
+            raise RuntimeError("WCOSS2 suite OUTPUTDIR must be an absolute path")
+        cycle_paths = {f"{fam_path}/{hour:02d}z" for hour in range(int(fam), int(fam) + 6)}
+        cycles = [n for n in below if n.get_abs_node_path() in cycle_paths]
+        if len(cycles) != len(cycle_paths):
+            raise RuntimeError(f"Expected six cycle families under {fam_path}, found {len(cycles)}")
+        for cycle in cycles:
+            configure_cycle_logs(ci, cycle, output_root, pdy)
     held = [n.get_abs_node_path() for n in below if n.is_suspended()]
     # tasks tagged RETRO_SET_ASIDE were skipped on purpose (e.g. a component left out of a test) and
     # must come back complete, or anything waiting on them waits forever. They are tagged rather
@@ -468,6 +512,10 @@ def throttle_cycles(ci, defs):
 
 
 def main():
+    missing = [name for name in ("RETRO_COMROOT", "RETRO_START", "RETRO_END", "RETRO_STATE")
+               if not os.getenv(name)]
+    if missing:
+        sys.exit("Missing required environment variables: " + ", ".join(missing))
     ci = ecflow.Client()
     if CHAINS:
         ci.sync_local()
@@ -496,5 +544,47 @@ def main():
     write_status()
 
 
+def configure_one_cycle(cycle_date):
+    try:
+        dt = datetime.datetime.strptime(cycle_date, "%Y%m%d%H")
+        if dt.strftime("%Y%m%d%H") != cycle_date:
+            raise ValueError
+    except ValueError:
+        sys.exit("Expected cycle date in YYYYMMDDHH format")
+    fam = f"{(dt.hour // 6) * 6:02d}"
+    path = f"{rrfs_family(fam)}/{dt.hour:02d}z"
+    ci = ecflow.Client()
+    ci.sync_local()
+    defs = ci.get_defs()
+    cycle = defs.find_abs_node(path)
+    suite = defs.find_abs_node(f"/{RRFS_SUITE}")
+    if cycle is None or suite is None:
+        sys.exit(f"Suite or cycle not found: {path}")
+    variables = {v.name(): v.value() for v in suite.variables}
+    root = variables.get("OUTPUTDIR", "")
+    if variables.get("MACHINE") != "WCOSS2" or not os.path.isabs(root):
+        sys.exit("Expected a WCOSS2 suite with an absolute suite-level OUTPUTDIR")
+    # A suspended ancestor also holds this cycle. Do not change a live submission.
+    ancestors = [defs.find_abs_node(path[:i]) for i, c in enumerate(path) if c == "/" and i]
+    if not any(n is not None and n.is_suspended() for n in [cycle] + ancestors):
+        sys.exit(f"Suspend {path} or an ancestor before configuring logs")
+    if any(t.get_state() in (ecflow.State.active, ecflow.State.submitted)
+           for t in tasks_under(cycle)):
+        sys.exit(f"Wait for active and submitted jobs under {path} to finish first")
+    # A cycle can inherit PDY from any ancestor; the nearest definition wins.
+    pdy = next((family_pdy(n) for n in [cycle] + list(reversed(ancestors))
+                if n is not None and family_pdy(n) is not None), None)
+    if pdy != cycle_date[:8]:
+        sys.exit(f"{path} has PDY={pdy}; expected {cycle_date[:8]}")
+    configure_cycle_logs(ci, cycle, root, cycle_date[:8])
+
+
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--configure-cycle", metavar="YYYYMMDDHH",
+                        help="configure logs for one suspended WCOSS2 cycle; do not requeue it")
+    args = parser.parse_args()
+    if args.configure_cycle:
+        configure_one_cycle(args.configure_cycle)
+    else:
+        main()
