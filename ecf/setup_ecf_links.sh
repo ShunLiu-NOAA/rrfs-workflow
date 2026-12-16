@@ -5,7 +5,7 @@ set -eux
 command -v cpreq >/dev/null 2>&1 || module load prod_util
 
 ECF_DIR=$(pwd)
-resource_config=${RESOURCE_CONFIG:-NCO}
+resource_config=${RESOURCE_CONFIG:-EMC}
 
 # Create tmp file for git exclude
 tmp_exclude="${ECF_DIR}/exclude_list.tmp"

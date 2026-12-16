@@ -572,7 +572,15 @@ if [ ${BKTYPE} -eq 0 ]; then
       cpreq -p ${FV3_NML_RESTART_SPINUPCYC_FP} ${DATA}/${FV3_NML_FN}
     else
       if [ ${WGF} = "enkf" ]; then
-       if [[ $((10#${cyc} % 2)) -eq 0 ]]; then
+       # ENKF_FCST_LEN_HRS (enkf/workflow.conf, optional) gives every cycle the same length, e.g. 1
+       # for a retro whose cycles only read the hour-1 restart; unset keeps 3 h at even and 1 h at
+       # odd hours.
+       if [ -n "${ENKF_FCST_LEN_HRS:-}" ]; then
+         if ! [[ "${ENKF_FCST_LEN_HRS}" =~ ^[1-3]$ ]]; then
+           err_exit "FATAL ERROR: ENKF_FCST_LEN_HRS must be 1, 2 or 3, not '${ENKF_FCST_LEN_HRS}'."
+         fi
+         FCST_LEN_HRS=${ENKF_FCST_LEN_HRS}
+       elif [[ $((10#${cyc} % 2)) -eq 0 ]]; then
          FCST_LEN_HRS=3
        else
          FCST_LEN_HRS=1
@@ -865,7 +873,11 @@ fi
 if [ $WGF = "det" ] && [[ ! $((10#${cyc} % 6)) -eq 0 ]]; then
   RESTART_HRS='1 2 3 6 12'
 fi
-if [ $WGF = "enkf" ] && [[ $((10#${cyc} % 2)) -eq 0 ]]; then
+# The one-time-step ensinit forecast keeps RESTART_HRS='0' from above: its restart is valid one
+# step after the cycle hour, and save_restart and the next prep_cyc look for it under that name.
+if [ $WGF = "enkf" ] && [ -n "${ENKF_FCST_LEN_HRS:-}" ] && [ "${CYCLE_SUBTYPE:-}" != "ensinit" ]; then
+  RESTART_HRS=$(seq -s ' ' 1 "${ENKF_FCST_LEN_HRS}")
+elif [ $WGF = "enkf" ] && [[ $((10#${cyc} % 2)) -eq 0 ]]; then
   RESTART_HRS='1 2 3'
 fi
 

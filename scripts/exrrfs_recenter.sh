@@ -1,5 +1,6 @@
 #!/bin/bash
 set -x
+export HDF5_USE_FILE_LOCKING=FALSE
 
 source "${FIXrrfs}"/workflow/"${WGF}"/workflow.conf
 

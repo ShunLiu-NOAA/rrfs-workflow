@@ -388,16 +388,17 @@ EOF
 
   # Shorter forecasts (FCST_LEN_HRS for the hourly cycles, FCST_LEN_HRS_LONG for 00, 06, 12 and
   # 18z). setup_retro_links.sh puts the same two numbers in workflow.conf; here everything past
-  # the end of the forecast comes out of the definition. That includes the post manager, which
-  # scans a list of output files fixed at 0-84 (or 0-18) hours and err_exits 900 s after the last
-  # one it finds: an aborted task would leave the cycle short of complete, which is what the retro
-  # driver waits for before stepping to the next date. With the manager gone, --post-manager
-  # points the surviving post tasks at the forecast task instead of at its events.
+  # the end of the forecast comes out of the definition. The post manager stays unless
+  # RETRO_POST_MANAGER=NO (see below); with the manager gone, --post-manager points the surviving
+  # post tasks at the forecast task instead of at its events.
   fcst_len=${FCST_LEN_HRS:-18}
   fcst_len_long=${FCST_LEN_HRS_LONG:-84}
-  if [ "${fcst_len}" -lt 3 ] || [ "${fcst_len_long}" -lt 3 ]; then
-    echo "ERROR: FCST_LEN_HRS and FCST_LEN_HRS_LONG must be at least 3." >&2
-    echo "       Each cycle warm starts from the hour 1, 2 or 3 restart of one of the three before it." >&2
+  # One hour is enough: the strict-background step below leaves each cycle waiting on, and warm
+  # starting from, only the previous cycle's hour-1 restart (operations also falls back to the
+  # hour 2 and 3 restarts of older cycles, which a retro does not use).
+  if [ "${fcst_len}" -lt 1 ] || [ "${fcst_len_long}" -lt 1 ]; then
+    echo "ERROR: FCST_LEN_HRS and FCST_LEN_HRS_LONG must be at least 1." >&2
+    echo "       Each cycle warm starts from the hour 1 restart of the cycle before it." >&2
     exit 1
   fi
   trunc=()
@@ -417,7 +418,12 @@ EOF
     for h in 1 2 3 6; do
       [ "${h}" -gt "${fcst_len_long}" ] && trunc+=(--name "jrrfs_det_save_restart_long_${h}")
     done
-    trunc+=(--name 'jrrfs_det_post_manager')
+    # The post manager reads the same lengths (FCST_LEN_HRS_CYCLES) and RUN_SUBHOURLY_POST from
+    # workflow.conf and releases each post as soon as the forecast writes that hour, so it stays.
+    # RETRO_POST_MANAGER=NO takes it out instead and starts every post when the forecast ends.
+    if [ "${RETRO_POST_MANAGER:-YES}" = NO ]; then
+      trunc+=(--name 'jrrfs_det_post_manager')
+    fi
   fi
   if [ ${#trunc[@]} -gt 0 ]; then
     ${skip} --label "past the end of the forecast (${fcst_len} h, ${fcst_len_long} h at 00/06/12/18z)" \

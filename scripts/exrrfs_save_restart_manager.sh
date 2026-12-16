@@ -22,12 +22,26 @@ export SLEEP_INT=15
 # Configure cycle dependency switch
 #-----------------------------------------------------------------------
 
+# The forecast's last restart hour: 3 (even cycles, where this manager runs), or
+# ENKF_FCST_LEN_HRS from enkf/workflow.conf when set. Neither this script nor its J-job otherwise
+# sources workflow.conf, so read that one setting here (in a subshell, so nothing else in the file
+# changes this job's settings); without it the manager would wait for restarts the forecast never
+# writes and abort after SLEEP_TIME.
+if [ -z "${ENKF_FCST_LEN_HRS:-}" ] && [ -r "${FIXrrfs:-}/workflow/${WGF}/workflow.conf" ]; then
+  ENKF_FCST_LEN_HRS=$( set +x; source "${FIXrrfs}/workflow/${WGF}/workflow.conf" >/dev/null 2>&1
+                       echo "${ENKF_FCST_LEN_HRS:-}" )
+fi
+last_restart_fhr=${ENKF_FCST_LEN_HRS:-3}
+if ! [[ "${last_restart_fhr}" =~ ^[1-3]$ ]]; then
+  err_exit "FATAL ERROR: ENKF_FCST_LEN_HRS must be 1, 2 or 3, not '${last_restart_fhr}'."
+fi
+
 # scan switches
 if [ "${WGF}" == "enkf" ]; then
   scan_release_enkf_save_restart="YES"
 
   for mem in $(seq 1 30); do
-    for fhr in $(seq 1 3); do
+    for fhr in $(seq 1 "${last_restart_fhr}"); do
       mem_3d=$( printf "%03d" "${mem}" )
       search_str=${mem_3d}${fhr}
       array_element_scan_release_enkf_save_restart[$((10#${search_str}))]="NO"
@@ -55,7 +69,7 @@ while [ ${proceed_trigger_scan} == "YES" ]; do
     for mem in $(seq 1 30); do
       mem_3d=$( printf "%03d" "${mem}" )
       umbrella_forecast_data=${umbrella_forecast_data_base}/m${mem_3d}/RESTART
-      for fhr in $(seq 1 3); do
+      for fhr in $(seq 1 "${last_restart_fhr}"); do
         Restart_cyc=$(${NDATE} +"${fhr}" "${PDY}""${cyc}")
         date_to_check=${Restart_cyc:0:8}
         cyc_to_check=${Restart_cyc:8:2}

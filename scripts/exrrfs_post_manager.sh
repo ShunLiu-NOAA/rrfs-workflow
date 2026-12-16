@@ -22,6 +22,23 @@ set -x
 source "${FIXrrfs}"/workflow/"${WGF}"/workflow.conf
 first_subh=$( printf "%02d%02d" $(( ${DT_ATMOS:-36} / 60 )) $(( ${DT_ATMOS:-36} % 60 )) )
 
+# det forecast length and quarter-hour output, from workflow.conf. Operations: 84 h at 00/06/12/18z
+# and 18 h otherwise, with 15 minute output to hour 17. A retro may shorten the forecasts
+# (FCST_LEN_HRS_CYCLES) and post hourly only (RUN_SUBHOURLY_POST=FALSE); the manager then waits
+# only for the files the forecast writes, instead of aborting after SLEEP_TIME waiting for f084.
+if [[ "${cyc}" =~ ^(00|06|12|18)$ ]]; then det_fcst_len_default=84; else det_fcst_len_default=18; fi
+det_fcst_len=${FCST_LEN_HRS_CYCLES[$((10#${cyc}))]:-${det_fcst_len_default}}
+if ! [[ "${det_fcst_len}" =~ ^[0-9]+$ ]] || [ "${det_fcst_len}" -lt 1 ] || [ "${det_fcst_len}" -gt "${det_fcst_len_default}" ]; then
+  err_exit "FATAL ERROR: ${cyc}z forecast length '${det_fcst_len}' from FCST_LEN_HRS_CYCLES is not 1-${det_fcst_len_default}."
+fi
+# last hour with 15, 30 and 45 minute posts (-1: none); hour 0 always has its first-step file
+if [ "${RUN_SUBHOURLY_POST:-TRUE}" = "FALSE" ]; then
+  det_sub_last=-1
+else
+  det_sub_last=$(( det_fcst_len - 1 < 17 ? det_fcst_len - 1 : 17 ))
+fi
+echo "det post manager: ${cyc}z forecast ${det_fcst_len} h, quarter-hour posts through hour ${det_sub_last}"
+
 # scan switches
 if [ "${WGF}" == "det" ]; then
   scan_release_ensf_post="NO"
@@ -30,11 +47,12 @@ if [ "${WGF}" == "det" ]; then
     scan_release_det_post_long="YES"
     scan_release_det_post="NO"
 
-    for fhr in $(seq 0 84); do
+    for fhr in $(seq 0 "${det_fcst_len}"); do
       fhr_2d=$( printf "%02d" "${fhr}" )
       fhr_3d=$( printf "%03d" "${fhr}" )
-      if [ $((fhr)) -le 17 ]; then
+      if [ "${fhr}" -le "${det_sub_last}" ] || [ "${fhr}" -eq 0 ]; then
         for sub_fhr in 00 15 30 45; do
+          if [ "${sub_fhr}" != "00" ] && [ "${fhr}" -gt "${det_sub_last}" ]; then continue; fi
           if [ "${fhr_2d}" == "00" ] && [ ${sub_fhr} == "00" ]; then
             # FV3 writes the hour-0 entry of output_fh at its first time step, named by valid time,
             # and only does so at the 36 s NA step; with a longer step it writes no hour-0 file at
@@ -54,11 +72,12 @@ if [ "${WGF}" == "det" ]; then
     scan_release_det_post_long="NO"
     scan_release_det_post="YES"
 
-    for fhr in $(seq 0 18); do
+    for fhr in $(seq 0 "${det_fcst_len}"); do
       fhr_2d=$( printf "%02d" "${fhr}" )
       fhr_3d=$( printf "%03d" "${fhr}" )
-      if [ $((fhr)) -le 17 ]; then
+      if [ "${fhr}" -le "${det_sub_last}" ] || [ "${fhr}" -eq 0 ]; then
         for sub_fhr in 00 15 30 45; do
+          if [ "${sub_fhr}" != "00" ] && [ "${fhr}" -gt "${det_sub_last}" ]; then continue; fi
           if [ "${fhr_2d}" == "00" ] && [ ${sub_fhr} == "00" ]; then
             # FV3 writes the hour-0 entry of output_fh at its first time step, named by valid time,
             # and only does so at the 36 s NA step; with a longer step it writes no hour-0 file at
@@ -118,12 +137,12 @@ while [ ${proceed_trigger_scan} == "YES" ]; do
     source_file_found="YES"
     umbrella_forecast_data=${umbrella_forecast_data_base}/output
     # fhr cover 000~084
-    for fhr in $(seq 0 84); do
+    for fhr in $(seq 0 "${det_fcst_len}"); do
       fhr_2d=$( printf "%02d" "${fhr}" )
       fhr_3d=$( printf "%03d" "${fhr}" )
 
       # 000~017 have every 15 minutes
-      if [ $((fhr)) -le 17 ]; then
+      if [ "${fhr}" -le "${det_sub_last}" ] || [ "${fhr}" -eq 0 ]; then
         for sub_fhr in 00 15 30 45; do
           # check for f000-00-36
           if [ "${fhr}" -eq 0 ] && [ ${sub_fhr} == "00" ] && \
@@ -176,12 +195,12 @@ while [ ${proceed_trigger_scan} == "YES" ]; do
     source_file_found="YES"
     umbrella_forecast_data=${umbrella_forecast_data_base}/output
     # fhr cover 000~018
-    for fhr in $(seq 0 18); do
+    for fhr in $(seq 0 "${det_fcst_len}"); do
       fhr_2d=$( printf "%02d" "${fhr}" )
       fhr_3d=$( printf "%03d" "${fhr}" )
 
       # 000~017 have every 15 minutes
-      if [ $((fhr)) -le 17 ]; then
+      if [ "${fhr}" -le "${det_sub_last}" ] || [ "${fhr}" -eq 0 ]; then
         for sub_fhr in 00 15 30 45; do
           # check for f000-00-36
           if [ "${fhr}" -eq 0 ] && [ ${sub_fhr} == "00" ] && \

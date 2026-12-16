@@ -51,6 +51,7 @@ DEV_DATAROOT=${DEV_DATAROOT:-/lfs/h3/emc/lam/noscrub/emc.lam/stmp}
 # ---------------------------------------------------------------------------------------------
 PROJ=${PROJ:-RRFS}                        # the cards add -DEV: "-A RRFS-DEV"
 QUEUE=${QUEUE:-devhigh}
+QUEUE_ARCH=${QUEUE_ARCH:-dev_transfer} # HPSS transfers use the WCOSS2 transfer queue
 # NCO keeps the production job sizes (115-node forecasts); EMC selects the smaller dev resources
 # and 52-node forecast layouts that EMC's WCOSS2 parallels run.
 RESOURCE_CONFIG=${RESOURCE_CONFIG:-EMC}
@@ -63,7 +64,7 @@ RESOURCE_CONFIG=${RESOURCE_CONFIG:-EMC}
 # production switch the other machine's hosts refuse the login. Its port is your uid + 2000.
 # ECFLOW_VER must be a version "module avail ecflow" lists, since every job loads it.
 ECFLOW_VER=${ECFLOW_VER:-5.6.0.14}
-ECFLOW_HOST=${ECFLOW_HOST:-cdecflow02}    # host running the server (head.h reads it as ECF_LOGHOST)
+ECFLOW_HOST=${ECFLOW_HOST:-ddecflow02}    # host running the server (head.h reads it as ECF_LOGHOST)
 
 # ---------------------------------------------------------------------------------------------
 # Input data
@@ -71,7 +72,7 @@ ECFLOW_HOST=${ECFLOW_HOST:-cdecflow02}    # host running the server (head.h read
 # fix tree; setup_retro_links.sh links <repo>/fix to it. The production package's tree has the
 # workflow.conf_dev and _prod files the retro needs; NCO may remove a version once the next is
 # installed, so update the version here (or link a copy of your own) when the links break.
-FIX_RRFS_DIR=${FIX_RRFS_DIR:-/lfs/h1/ops/prod/packages/rrfs.v1.0.28/fix}
+FIX_RRFS_DIR=${FIX_RRFS_DIR:-/lfs/h1/ops/prod/packages/rrfs.v1.0.29/fix}
 # dev-sci's shared fix tree; the domain files (ecf/defs/retro/domains) link other grids' fix files
 # from it
 FIX_RRFS_SHARED=${FIX_RRFS_SHARED:-/lfs/h2/emc/lam/noscrub/emc.lam/FIX_RRFS}
@@ -82,7 +83,7 @@ RETRO_DATA_ROOT=${RETRO_DATA_ROOT:-/lfs/h2/emc/lam/noscrub/samuel.degelia/RRFS_R
 # Retro period and suite
 # ---------------------------------------------------------------------------------------------
 RETRO_START=${RETRO_START:-20240506}      # first retro day, and the day that cold starts
-RETRO_END=${RETRO_END:-20240512}          # last retro day
+RETRO_END=${RETRO_END:-20240508}          # last retro day
 # YES relaxes the suite's 399 clock-time triggers so cycles are not gated on the wall clock
 RETRO=${RETRO:-YES}
 
@@ -101,7 +102,7 @@ RUN_BUFRSND=${RUN_BUFRSND:-FALSE}
 # retro noticeably: the long forecast is 67 of the 81 minutes on each 6-hourly family's critical
 # path, so a 13 km week goes from about 38 h to about 13 h. Operations needs it; a cycling or DA
 # retro usually does not. Fire weather takes its initial and boundary conditions from the long
-# forecast post, so RUN_FIREWX must be FALSE as well, and the generator says so if it is not.
+# forecast's post, so RUN_FIREWX must be FALSE as well, and the generator says so if it is not.
 # The 85 boundary jobs at each long cycle are left alone, because the hourly cycles in the family
 # share them; to cut those as well, shorten the forecast itself with FCST_LEN_HRS and
 # FCST_LEN_HRS_LONG (see the simplified samples, config_*_simple.sh).
@@ -128,7 +129,7 @@ WALLTIME_ANALYSIS_JEDI=${WALLTIME_ANALYSIS_JEDI:-00:50:00}
 # JEDI EnKF. DA_SYSTEM_ENKF picks which EnKF analysis runs, GSI or JEDI (GETKF), independent of
 # DA_SYSTEM_DET; the rest are read only when it is JEDI. setup_retro_links.sh writes them into
 # enkf/workflow.conf.
-DA_SYSTEM_ENKF=${DA_SYSTEM_ENKF:-JEDI}
+DA_SYSTEM_ENKF=${DA_SYSTEM_ENKF:-GSI}
 JCB_CONFIG_ENKF=${JCB_CONFIG_ENKF:-rdas-atmosphere-templates-fv3_na3km_getkf.yaml}
 NNODES_ANALYSIS_ENKF_JEDI=${NNODES_ANALYSIS_ENKF_JEDI:-48}
 PPN_ANALYSIS_ENKF_JEDI=${PPN_ANALYSIS_ENKF_JEDI:-40}
@@ -136,9 +137,29 @@ TPP_ANALYSIS_ENKF_JEDI=${TPP_ANALYSIS_ENKF_JEDI:-1}
 WALLTIME_ANALYSIS_ENKF_JEDI=${WALLTIME_ANALYSIS_ENKF_JEDI:-01:00:00}
 
 DO_LONG_FORECAST=${DO_LONG_FORECAST:-TRUE}
+# Forecast lengths: 1 h for the hourly cycles (operations: 18) and 12 h at 00, 06, 12 and 18z
+# (operations: 84)
+FCST_LEN_HRS=${FCST_LEN_HRS:-1}
+FCST_LEN_HRS_LONG=${FCST_LEN_HRS_LONG:-12}
+# EnKF forecasts: 1 h at every cycle (operations: 3 h at even and 1 h at odd hours). The retro
+# warm starts each cycle from the previous cycle's hour-1 restart only, and leaves the hour-2
+# and -3 restart saves out of the suite.
+ENKF_FCST_LEN_HRS=${ENKF_FCST_LEN_HRS:-1}
+# Hourly post only: no 15, 30 and 45 minute post tasks, and the hourly post does not
+# aggregate the quarter-hour files
+RUN_SUBHOURLY_POST=${RUN_SUBHOURLY_POST:-FALSE}
+# det forecast output: hourly (operations: every 15 minutes to hour 18). Hour 0 becomes the first
+# time step (dynf000-00-36.nc on the 36 s grid). The trailing 84.25 is past the end of any
+# forecast, so it is never written, but one non-whole hour in the list keeps FV3 naming files
+# dynfHHH-MM-SS.nc, which the forecast links, post tasks and post script expect; without it FV3
+# writes dynfHHH.nc and every post fails. For 15 minute output in the first hour instead, use
+# "0 0.25 0.5 0.75 $(seq -s ' ' 1 84)".
+# Needs RUN_SUBHOURLY_POST=FALSE and non-operational forecast lengths (which take the post manager
+# out of the suite), since both would otherwise wait for 15 minute files.
+OUTPUT_FH_15min=${OUTPUT_FH_15min:-"0 $(seq -s ' ' 1 84) 84.25"}
 
 # YES keeps the working directories under stmp after jobs finish (sets KEEPDATA and KEEP_TMP)
-KEEPDATA=${KEEPDATA:-NO}
+KEEPDATA=${KEEPDATA:-YES}
 
 # suite definition to copy, relative to ecf/defs
 BASE_DEF=${BASE_DEF:-nco_para/rrfs_nco_para.def}

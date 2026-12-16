@@ -1020,8 +1020,9 @@ EOF
 #
 #-----------------------------------------------------------------------
 #
-# Skip GSI for cold-start cycles when DO_DACOLD is disabled in the retro workflow config.
-if [[ "${DO_DACOLD}" = "FALSE" && "${BKTYPE}" -eq 1 ]]; then
+# Skip GSI for cold-start cycles when DO_DACOLD is disabled in the retro workflow config. Only
+# det/workflow.conf carries the setting; where it is unset (the EnKF observers) GSI always runs.
+if [[ "${DO_DACOLD:-TRUE}" = "FALSE" && "${BKTYPE}" -eq 1 ]]; then
   echo "Not performing DA for cold cycles - do early clean exit"
   # ci-ignore: bash_exitzero
   exit 0
@@ -1151,7 +1152,7 @@ if [ "${DO_GSIDIAG_OFFLINE}" = "FALSE" ]; then
           echo "diag_${type}_${string}.${YYYYMMDDHH}.nc4.gz" >> listcnv
 
           # ShellCheck SC2003/SC2006: Replaced `expr` and backticks with native Bash arithmetic
-          ((numfile_cnv++))
+          numfile_cnv=$((numfile_cnv + 1))
         fi
       fi
     done
@@ -1178,7 +1179,7 @@ if [ "${DO_GSIDIAG_OFFLINE}" = "FALSE" ]; then
         cpreq "diag_${type}_${string}.${YYYYMMDDHH}.nc4.gz" "${COMOUT}"
         echo "diag_${type}_${string}.${YYYYMMDDHH}.nc4.gz" >> listrad
 
-        ((numfile_rad++))
+        numfile_rad=$((numfile_rad + 1))
       else
         echo "No diag_${type} exist"
       fi

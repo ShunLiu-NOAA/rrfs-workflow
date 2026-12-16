@@ -8,8 +8,9 @@ script does two things each time it runs (once a minute from jretroprodclone.ecf
   1. Marks each /prod_clone task complete once its upstream files exist in the retro COM tree for the
      date of its primary family (the PDY variable on /prod_clone/primary/HH).
   2. Steps the RRFS suite through the retro period: when /<RRFS_SUITE>/primary/HH/rrfs/<ver> is
-     complete, it sets PDY on the next primary family (in both suites) and requeues it. Families are
-     released one at a time (00, 06, 12, 18, then 00 of the next day), because each family's first
+     complete (or, per RELEASE_ON, as soon as its last cycle has saved its restarts),
+     it sets PDY on the next primary family (in both suites) and requeues it. Families are
+     released in order (00, 06, 12, 18, then 00 of the next day), because each family's first
      cycles depend on the restarts of the family before it.
 
 With RETRO_LAYOUT=chains the suites already hold every retro day (ecf/defs/retro/chain_suite.py),
@@ -24,6 +25,11 @@ Settings (environment):
   RRFS_SUITE, RRFS_VER    RRFS suite name and version family (default: para, v1.0)
   RETRO_LAYOUT            families (default) or chains, the layout the suites were generated with
   CYCLE_THROTTLE          chains: how many resumed cycles may be incomplete at once (default 1)
+  RELEASE_ON              families: when to release the next primary family. restarts (default):
+                          as soon as the previous family's last cycle has saved its hour-1 det
+                          and EnKF restarts (jrrfs_det_save_restart_f1, every
+                          jrrfs_enkf_save_restart_memNNN_f1 and enkf/forecast); family: once the
+                          whole previous family is complete (its long forecast's post included)
   PRODCLONE_SUITE         default: prod_clone
   GFS_LAST_FHR            last GFS lead time staged (default 90); later leads check this one instead
   GEFS_LAST_FHR           last GEFS lead time staged (default 60)
@@ -59,6 +65,9 @@ RRFS_SUITE = os.getenv("RRFS_SUITE", "para")
 RRFS_VER = os.getenv("RRFS_VER", "v1.0")
 CHAINS = os.getenv("RETRO_LAYOUT", "families") == "chains"
 CYCLE_THROTTLE = int(os.getenv("CYCLE_THROTTLE", "1"))
+RELEASE_ON = os.getenv("RELEASE_ON", "restarts").lower()
+if RELEASE_ON not in ("restarts", "family"):
+    sys.exit(f"RELEASE_ON must be restarts or family, not {RELEASE_ON}")
 PRODCLONE_SUITE = os.getenv("PRODCLONE_SUITE", "prod_clone")
 GFS_LAST_FHR = int(os.getenv("GFS_LAST_FHR", "90"))
 GEFS_LAST_FHR = int(os.getenv("GEFS_LAST_FHR", "60"))
@@ -430,6 +439,82 @@ def save_state(state):
     os.replace(tmp, STATE_FILE)
 
 
+def handoff_nodes(defs, fam, nfam):
+    """Nodes of family <fam> that the triggers in family <nfam> wait on.
+
+    These are the restarts and analysis outputs of fam's last cycle that nfam's first cycle warm
+    starts from (det save_restart_f1, the EnKF member save_restart_*_f1 and enkf/forecast, the
+    analysis diag). Triggers saved by skip_first_day() count too, since release() restores them.
+    """
+    prefix = f"/{RRFS_SUITE}/primary/{fam}/"
+    paths = set()
+    for node in nodes_under(defs.find_abs_node(rrfs_family(nfam))):
+        exprs = [v.value() for v in node.variables if v.name() == "RETRO_FIRST_DAY_TRIGGER"]
+        if node.get_trigger() is not None:
+            exprs.append(node.get_trigger().get_expression())
+        for expr in exprs:
+            for path in re.findall(r"(/\S+?)\s*==\s*complete", expr):
+                if path.startswith(prefix):
+                    paths.add(path)
+    return sorted(paths)
+
+
+def ready_to_release(defs, fam, pdy, nfam):
+    """True when family <nfam> may be released after <fam> (released for <pdy>).
+
+    RELEASE_ON=family waits for all of <fam> to complete, as before. RELEASE_ON=restarts
+    (default) releases <nfam> once fam's last cycle has saved its hour-1 det and EnKF restarts,
+    e.g. 11z jrrfs_det_save_restart_f1 and jrrfs_enkf_save_restart_mem001..030_f1 for the 12z
+    long cycle. The 12z cycle then starts while the 06z long forecast's post and product jobs and 11z's post, archive and
+    clean still run. The triggers keep everything else in order: <fam> was released (requeued)
+    before <nfam>, so nfam's triggers on it see this day's states, never the previous day's.
+    """
+    node = defs.find_abs_node(rrfs_family(fam))
+    status = node.get_state()
+    if status == COMPLETE:
+        return True
+    if RELEASE_ON == "family":
+        print(f"primary/{fam} for {pdy} is {status}; waiting")
+        return False
+    # requeueing a family whose previous run is still going would throw that run away
+    nstatus = defs.find_abs_node(rrfs_family(nfam)).get_state()
+    if nstatus != COMPLETE:
+        print(f"primary/{fam} for {pdy} is {status}; primary/{nfam} from its previous release is "
+              f"{nstatus}, so it cannot be released again yet; waiting")
+        return False
+    gate = handoff_nodes(defs, fam, nfam)
+    # the hour-1 det and EnKF restarts of fam's last cycle (and the EnKF forecast family); other
+    # hand-off nodes, e.g. the analysis diag, are left to nfam's own triggers
+    restarts = [p for p in gate
+                if p.endswith("/det/forecast/jrrfs_det_save_restart_f1")
+                or re.search(r"/enkf/forecast(/jrrfs_enkf_save_restart_mem\d+_f1)?$", p)]
+    if any("/det/" in p for p in restarts) and (any("/enkf/" in p for p in restarts)
+                                                or not any("/enkf/" in p for p in gate)):
+        gate = restarts
+    else:
+        print(f"the det and EnKF hour-1 restarts are not among the nodes primary/{nfam} waits on; "
+              "using all of them")
+    if not gate:
+        print(f"primary/{fam} for {pdy} is {status}; no trigger in primary/{nfam} waits on it, "
+              "so waiting for the whole family")
+        return False
+    pending = []
+    for path in gate:
+        gnode = defs.find_abs_node(path)
+        if gnode is None:
+            print(f"WARNING: primary/{nfam} waits on {path}, which is not on the server")
+            pending.append(path)
+        elif gnode.get_state() != COMPLETE:
+            pending.append(path)
+    if pending:
+        print(f"primary/{fam} for {pdy} is {status}; primary/{nfam} waits on {len(pending)} of "
+              f"{len(gate)} hand-off node(s), e.g. {pending[0]}")
+        return False
+    print(f"primary/{fam} for {pdy} is {status}, but {', '.join(gate) if len(gate) == 1 else f'all {len(gate)} hand-off nodes'} "
+          f"complete (RELEASE_ON={RELEASE_ON}); releasing primary/{nfam}")
+    return True
+
+
 def step_dates(ci, defs):
     state = load_state()
     if state is None:
@@ -442,14 +527,14 @@ def step_dates(ci, defs):
     node = defs.find_abs_node(f"/{RRFS_SUITE}/primary/{fam}/rrfs/{RRFS_VER}")
     if node is None:
         sys.exit(f"ERROR: /{RRFS_SUITE}/primary/{fam}/rrfs/{RRFS_VER} not found on the server")
-    status = node.get_state()
-    if status != COMPLETE:
-        print(f"primary/{fam} for {pdy} is {status}; waiting")
-        return
-
     nfam, npdy = next_family(fam, pdy)
     if npdy > RETRO_END:
-        print(f"retro finished: primary/{fam} for {pdy} was the last family")
+        if node.get_state() == COMPLETE:
+            print(f"retro finished: primary/{fam} for {pdy} was the last family")
+        else:
+            print(f"primary/{fam} for {pdy} is {node.get_state()}; it is the last family")
+        return
+    if not ready_to_release(defs, fam, pdy, nfam):
         return
     release(ci, nfam, npdy)
     save_state({"family": nfam, "pdy": npdy})

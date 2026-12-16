@@ -46,7 +46,10 @@ export COMrrfs=$(compath.py rrfs/${rrfs_ver})
 export COMOUT_PREP="$(compath.py obsproc/v1.2)"
 
 # Retros may read historical observations staged under a different obsproc version.
+
 retro_obsproc_ver="%RETRO_OBSPROC_VER:%"
+retro_obsproc_ver="v1.2"
+
 if [ -n "${retro_obsproc_ver}" ]; then
   export COMINobsproc="${COMINobsproc:-$(compath.py obsproc/"${retro_obsproc_ver}")}"
   export OBSPATH="${OBSPATH:-${COMINobsproc}}"

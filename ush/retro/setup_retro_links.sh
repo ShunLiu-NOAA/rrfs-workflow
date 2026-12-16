@@ -260,13 +260,20 @@ EOF
 # Runtime analysis and post settings from retro/config.sh go last, so they win over earlier
 # workflow values. The post script uses RUN_SUBHOURLY_POST to match task selection in the definition.
 # Carry this experiment's radiance DA switch into the regenerated runtime workflow config.
-for name in DO_RADDA RUN_RADAR OB_TYPE RUN_SUBHOURLY_POST JCB_CONFIG_CONV JCB_CONFIG_DBZ DO_DACOLD EXT_SONDE DO_SURFACE_CYCLE \
+for name in DO_RADDA RUN_RADAR OB_TYPE RUN_SUBHOURLY_POST OUTPUT_FH_15min JCB_CONFIG_CONV JCB_CONFIG_DBZ DO_DACOLD EXT_SONDE DO_SURFACE_CYCLE \
             NNODES_ANALYSIS_JEDI PPN_ANALYSIS_JEDI TPP_ANALYSIS_JEDI; do
   if [ -n "${!name+x}" ]; then
     echo "export ${name}='${!name}'" >> ./det/workflow.conf
     echo "JEDI: ${name}=${!name}"
   fi
 done
+
+# One EnKF forecast length for every cycle (exrrfs_forecast.sh, exrrfs_save_restart_manager.sh);
+# unset keeps 3 h at even and 1 h at odd hours.
+if [ -n "${ENKF_FCST_LEN_HRS:-}" ]; then
+  echo "export ENKF_FCST_LEN_HRS='${ENKF_FCST_LEN_HRS}'" >> ./enkf/workflow.conf
+  echo "EnKF: ENKF_FCST_LEN_HRS=${ENKF_FCST_LEN_HRS}"
+fi
 
 # The JEDI EnKF settings, into enkf/workflow.conf. With DA_SYSTEM_ENKF there, prep_cyc makes the
 # members' reflectivity file for GETKF and the forecast turns the analyzed A-grid wind into D-grid
